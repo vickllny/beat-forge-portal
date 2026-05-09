@@ -39,6 +39,12 @@ export type AuthTokenResponse = {
   refreshTokenExpiresIn: number;
 };
 
+export type CaptchaResponse = {
+  captchaToken: string;
+  imageSvg: string;
+  expiresInSeconds: number;
+};
+
 export type StoredUser = {
   userId: string;
   email: string;
@@ -78,6 +84,7 @@ export type AssetSummaryResponse = {
   licenseType: string;
   status: string;
   previewUrl?: string;
+  waveformPeaks?: number[];
   formats: string[];
   createdAt: string;
 };
@@ -96,6 +103,7 @@ export type AssetDetailResponse = {
   engineSupport: string;
   licenseType: string;
   previewUrl?: string;
+  waveformPeaks?: number[];
   createdAt: string;
   promptParameters: Record<string, unknown>;
   downloads: Array<{
@@ -184,6 +192,7 @@ export type AdminTaskSummary = {
   userId: number;
   status: string;
   stage: string;
+  progressPercent?: number;
   scene: string;
   genre: string;
   durationSeconds: number;
@@ -216,6 +225,58 @@ export type AdminOverviewResponse = {
     createdAt: string;
   }>;
   failedTasks: AdminTaskSummary[];
+};
+
+export type AdminPagedResponse<T> = {
+  items: T[];
+  page: number;
+  pageSize: number;
+};
+
+export type AdminUserSummary = {
+  userNo: string;
+  userId: number;
+  email: string;
+  displayName: string;
+  planType: string;
+  status: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type AdminSupportTicket = {
+  ticketId: string;
+  requesterEmail: string;
+  subject: string;
+  category: string;
+  priority: string;
+  status: string;
+  relatedType: string;
+  relatedId: string;
+  description: string;
+  createdAt: string;
+};
+
+export type AdminAuditLog = {
+  logId: string;
+  adminEmail: string;
+  action: string;
+  targetType: string;
+  targetId: string;
+  reason: string;
+  createdAt: string;
+};
+
+export type AdminRefundRequest = {
+  refundId: string;
+  orderId: string;
+  userId: number;
+  amountCents: number;
+  currency: string;
+  status: string;
+  reason: string;
+  decisionReason: string;
+  createdAt: string;
 };
 
 export function saveAuthSession(session: AuthTokenResponse) {
@@ -307,11 +368,21 @@ export function notifyCreditBalanceChanged() {
 }
 
 function getApiBaseUrl() {
+  if (typeof window !== "undefined" && isLocalDevelopmentHost(window.location.hostname)) {
+    if (!configuredApiBaseUrl || configuredApiBaseUrl.startsWith("/")) {
+      return `http://${window.location.hostname}:9528/api/v1`;
+    }
+  }
   if (configuredApiBaseUrl) return configuredApiBaseUrl;
-  if (typeof window !== "undefined" && ["localhost", "127.0.0.1"].includes(window.location.hostname)) {
-    return "http://localhost:9528/api/v1";
+  if (typeof window !== "undefined" && isLocalDevelopmentHost(window.location.hostname)) {
+    return `http://${window.location.hostname}:9528/api/v1`;
   }
   return "/api/v1";
+}
+
+function isLocalDevelopmentHost(hostname: string) {
+  if (["localhost", "127.0.0.1"].includes(hostname)) return true;
+  return /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(hostname);
 }
 
 export const api = {
@@ -332,6 +403,17 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ email, code }),
     }),
+  getCaptcha: () => apiRequest<CaptchaResponse>("/system/captcha"),
+  requestPasswordReset: (email: string, captchaToken: string, captchaAnswer: string) =>
+    apiRequest<Record<string, never>>("/auth/password-reset/request", {
+      method: "POST",
+      body: JSON.stringify({ email, captchaToken, captchaAnswer }),
+    }),
+  confirmPasswordReset: (token: string, newPassword: string) =>
+    apiRequest<Record<string, never>>("/auth/password-reset/confirm", {
+      method: "POST",
+      body: JSON.stringify({ token, newPassword }),
+    }),
   logout: () =>
     apiRequest<Record<string, never>>("/auth/logout", {
       method: "POST",
@@ -343,6 +425,7 @@ export const api = {
       headers: idempotencyKey ? { "Idempotency-Key": idempotencyKey } : undefined,
       body: JSON.stringify(payload),
     }),
+  listTasks: () => apiRequest<TaskDetailResponse[]>("/music/tasks"),
   getTask: (taskId: string) => apiRequest<TaskDetailResponse>(`/music/tasks/${taskId}`),
   retryTask: (taskId: string) =>
     apiRequest<TaskCreatedResponse>(`/music/tasks/${taskId}/retry`, {
@@ -356,10 +439,15 @@ export const api = {
     ),
   getCredits: () => apiRequest<CreditSummaryResponse>("/user/credits"),
   getProfile: () => apiRequest<UserProfileResponse>("/user/profile"),
-  sendEmailCode: (email: string, purpose: string) =>
+  updateProfile: (payload: { displayName?: string; avatarUrl?: string }) =>
+    apiRequest<UserProfileResponse>("/user/profile", {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  sendEmailCode: (email: string, purpose: string, captchaToken: string, captchaAnswer: string) =>
     apiRequest<{ email: string; purpose: string; expiresInSeconds: number; devCode?: string }>("/user/email/send-code", {
       method: "POST",
-      body: JSON.stringify({ email, purpose }),
+      body: JSON.stringify({ email, purpose, captchaToken, captchaAnswer }),
     }),
   bindEmail: (email: string, code: string) =>
     apiRequest<UserProfileResponse>("/user/email/bind", {
@@ -411,6 +499,63 @@ export const api = {
       body: JSON.stringify({ checkoutId, eventType: "checkout.paid" }),
     }),
   getAdminOverview: () => apiRequest<AdminOverviewResponse>("/admin/overview"),
+  getAdminMe: () => apiRequest<{ email: string; role: string; permissions: string[] }>("/admin/me"),
+  listAdminUsers: (keyword = "") =>
+    apiRequest<AdminPagedResponse<AdminUserSummary>>(`/admin/users?keyword=${encodeURIComponent(keyword)}`),
+  updateAdminUserStatus: (userNo: string, status: string, reason: string) =>
+    apiRequest<AdminUserSummary>(`/admin/users/${userNo}/status`, {
+      method: "PATCH",
+      body: JSON.stringify({ status, reason }),
+    }),
+  adjustAdminCredits: (userNo: string, amount: number, reason: string) =>
+    apiRequest<{ userNo: string; amount: number; balance: number }>(`/admin/users/${userNo}/credit-adjustments`, {
+      method: "POST",
+      body: JSON.stringify({ amount, reason }),
+    }),
+  listAdminTasks: (status = "") =>
+    apiRequest<AdminPagedResponse<AdminTaskSummary>>(`/admin/generation-tasks?status=${encodeURIComponent(status)}`),
+  retryAdminTask: (taskId: string, reason: string) =>
+    apiRequest<AdminTaskSummary>(`/admin/generation-tasks/${taskId}/retry`, {
+      method: "POST",
+      body: JSON.stringify({ reason }),
+    }),
+  listAdminTickets: (status = "") =>
+    apiRequest<AdminPagedResponse<AdminSupportTicket>>(`/admin/support/tickets?status=${encodeURIComponent(status)}`),
+  createAdminTicket: (payload: {
+    requesterEmail: string;
+    subject: string;
+    description: string;
+    category?: string;
+    priority?: string;
+    relatedType?: string;
+    relatedId?: string;
+    userNo?: string;
+  }) =>
+    apiRequest<AdminSupportTicket>("/admin/support/tickets", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  syncAdminSupportInbox: () =>
+    apiRequest<{ enabled: boolean; created: number; skipped: number; message?: string }>("/admin/support/mail/sync", {
+      method: "POST",
+    }),
+  replyAdminTicket: (ticketId: string, replyBody: string) =>
+    apiRequest<Record<string, unknown>>(`/admin/support/tickets/${ticketId}/reply`, {
+      method: "POST",
+      body: JSON.stringify({ replyBody }),
+    }),
+  listAdminAuditLogs: () => apiRequest<{ items: AdminAuditLog[] }>("/admin/audit-logs"),
+  listAdminRefunds: () => apiRequest<AdminPagedResponse<AdminRefundRequest>>("/admin/refunds"),
+  createAdminRefund: (payload: { orderNo: string; amountCents?: number; reason: string }) =>
+    apiRequest<AdminRefundRequest>("/admin/refunds", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  reviewAdminRefund: (refundId: string, decision: "APPROVED" | "REJECTED" | "MANUALLY_REFUNDED", reason: string) =>
+    apiRequest<AdminRefundRequest>(`/admin/refunds/${refundId}/review`, {
+      method: "POST",
+      body: JSON.stringify({ decision, reason }),
+    }),
 };
 
 function localizeApiError(code: string, message: string) {
@@ -425,6 +570,7 @@ function localizeApiError(code: string, message: string) {
     RESOURCE_NOT_FOUND: "资源不存在或无权访问。",
     EMAIL_ALREADY_EXISTS: "该邮箱已被注册。",
     EMAIL_CODE_INVALID: "验证码无效或已过期。",
+    CAPTCHA_INVALID: "图形验证码无效或已过期，请刷新后重试。",
     EMAIL_ALREADY_BOUND: "该邮箱已绑定到其他账号。",
     ACCOUNT_DISABLED: "账号已被禁用。",
     LOGIN_FAILED: "邮箱或密码不正确。",
@@ -435,6 +581,7 @@ function localizeApiError(code: string, message: string) {
     OAUTH_PROVIDER_UNSUPPORTED: "暂不支持该第三方登录方式。",
     ACCESS_NOT_ALLOWED: "当前账号不在访问白名单中。",
     CREDIT_NOT_ENOUGH: "额度不足，请升级套餐或购买额度包。",
+    RATE_LIMITED: "请求过于频繁，请稍后再试。",
     TASK_STATE_INVALID: "当前任务状态不允许执行该操作。",
     INTERNAL_ERROR: "服务暂时异常，请稍后重试。",
   };

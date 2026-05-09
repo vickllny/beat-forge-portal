@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { CreditCard, Github, Mail, ShieldCheck, UserRound } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { CaptchaBox, type CaptchaState } from "@/components/auth/captcha-box";
 import { api, type BillingSubscriptionResponse, type CreditSummaryResponse, type UserProfileResponse } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 
@@ -16,6 +17,8 @@ export default function SettingsPage() {
   const [email, setEmail] = useState("");
   const [emailCode, setEmailCode] = useState("");
   const [emailDevCode, setEmailDevCode] = useState("");
+  const [emailCaptcha, setEmailCaptcha] = useState<CaptchaState>({ token: "", answer: "" });
+  const [emailCodeCooldown, setEmailCodeCooldown] = useState(0);
   const [oldPassword, setOldPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
 
@@ -34,6 +37,12 @@ export default function SettingsPage() {
     });
   }, [t]);
 
+  useEffect(() => {
+    if (emailCodeCooldown <= 0) return;
+    const timer = window.setTimeout(() => setEmailCodeCooldown((value) => Math.max(0, value - 1)), 1000);
+    return () => window.clearTimeout(timer);
+  }, [emailCodeCooldown]);
+
   const google = profile?.oauthConnections.find((item) => item.provider === "google")?.status ?? "NOT_CONNECTED";
   const github = profile?.oauthConnections.find((item) => item.provider === "github")?.status ?? "NOT_CONNECTED";
   const connectionLabel = (status: string) => status === "CONNECTED" ? t("connected") : t("notConnected");
@@ -46,8 +55,10 @@ export default function SettingsPage() {
   const sendBindCode = async () => {
     try {
       setError("");
-      const result = await api.sendEmailCode(email || profile?.email || "", "BIND_EMAIL");
+      const result = await api.sendEmailCode(email || profile?.email || "", "BIND_EMAIL", emailCaptcha.token, emailCaptcha.answer);
       setEmailDevCode(result.devCode ?? "");
+      setEmailCodeCooldown(60);
+      setEmailCaptcha({ token: "", answer: "" });
       setNotice(t("codeSent"));
     } catch (err) {
       setError(err instanceof Error ? err.message : t("profileLoadFailed"));
@@ -153,10 +164,15 @@ export default function SettingsPage() {
             {t("verificationCode")}
             <div className="mt-2 flex gap-2">
               <input className="cyber-input" value={emailCode} onChange={(event) => setEmailCode(event.target.value)} />
-              <button className="cyber-button-secondary whitespace-nowrap" onClick={() => void sendBindCode()}>{t("sendCode")}</button>
+              <button className="cyber-button-secondary whitespace-nowrap" onClick={() => void sendBindCode()} disabled={emailCodeCooldown > 0}>
+                {emailCodeCooldown > 0 ? `${t("resendIn")} ${emailCodeCooldown}s` : t("sendCode")}
+              </button>
             </div>
             {emailDevCode ? <span className="mt-2 block text-xs text-cyber-amber">{t("devCodeHint")}: {emailDevCode}</span> : null}
           </label>
+          <div className="mt-4">
+            <CaptchaBox value={emailCaptcha} onChange={setEmailCaptcha} />
+          </div>
           <button className="mt-5 cyber-button" onClick={() => void bindEmail()}>{t("bind")}</button>
         </section>
         <section className="cyber-panel p-5">

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo } from "react";
 import { cn } from "@/lib/utils";
 
 const fallbackBars = [
@@ -10,38 +10,21 @@ const fallbackBars = [
   60, 92, 42, 76, 50, 68, 28, 74, 56, 88, 38, 70, 46, 80, 34, 62,
 ];
 
-export function Waveform({ active = true, className, progress = 0, audioUrl }: { active?: boolean; className?: string; progress?: number; audioUrl?: string }) {
-  const [decodedBars, setDecodedBars] = useState<number[] | null>(null);
+export function Waveform({
+  active = true,
+  className,
+  progress = 0,
+  peaks,
+}: {
+  active?: boolean;
+  className?: string;
+  progress?: number;
+  audioUrl?: string;
+  peaks?: number[];
+}) {
   const clampedProgress = Math.min(1, Math.max(0, progress));
-  const bars = useMemo(() => decodedBars ?? fallbackBars, [decodedBars]);
+  const bars = useMemo(() => normalizePeaks(peaks), [peaks]);
   const activeBars = Math.round(bars.length * clampedProgress);
-
-  useEffect(() => {
-    if (!audioUrl) {
-      setDecodedBars(null);
-      return;
-    }
-    let cancelled = false;
-    const decodeWaveform = async () => {
-      try {
-        const response = await fetch(audioUrl);
-        const arrayBuffer = await response.arrayBuffer();
-        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-        const audioContext = new AudioContextClass();
-        const audioBuffer = await audioContext.decodeAudioData(arrayBuffer.slice(0));
-        const channelData = audioBuffer.getChannelData(0);
-        const nextBars = sampleWaveform(channelData, fallbackBars.length);
-        await audioContext.close();
-        if (!cancelled) setDecodedBars(nextBars);
-      } catch {
-        if (!cancelled) setDecodedBars(null);
-      }
-    };
-    void decodeWaveform();
-    return () => {
-      cancelled = true;
-    };
-  }, [audioUrl]);
 
   return (
     <div className={cn("relative flex h-24 w-full items-center gap-1 overflow-hidden rounded-xl border border-cyber-border bg-cyber-bg/70 px-4", className)}>
@@ -61,22 +44,9 @@ export function Waveform({ active = true, className, progress = 0, audioUrl }: {
   );
 }
 
-declare global {
-  interface Window {
-    webkitAudioContext?: typeof AudioContext;
+function normalizePeaks(peaks?: number[]) {
+  if (!peaks?.length) {
+    return fallbackBars;
   }
-}
-
-function sampleWaveform(channelData: Float32Array, sampleCount: number) {
-  const blockSize = Math.max(1, Math.floor(channelData.length / sampleCount));
-  const amplitudes = Array.from({ length: sampleCount }, (_, index) => {
-    const start = index * blockSize;
-    let sum = 0;
-    for (let offset = 0; offset < blockSize && start + offset < channelData.length; offset += 1) {
-      sum += Math.abs(channelData[start + offset]);
-    }
-    return sum / blockSize;
-  });
-  const max = Math.max(...amplitudes, 0.001);
-  return amplitudes.map((amplitude) => Math.max(12, Math.round((amplitude / max) * 100)));
+  return peaks.map((peak) => Math.min(100, Math.max(12, Math.round(peak))));
 }

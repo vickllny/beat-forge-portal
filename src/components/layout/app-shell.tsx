@@ -10,7 +10,10 @@ import { WorkspaceSearch } from "@/components/layout/workspace-search";
 import { useI18n } from "@/lib/i18n";
 import { navItems } from "@/lib/mock-data";
 import { api, clearAuthSession, CREDIT_BALANCE_CHANGED_EVENT, getAccessToken, getStoredUser, type BillingSubscriptionResponse, type StoredUser } from "@/lib/api";
+import { connectRealtime, type RealtimePayload } from "@/lib/realtime";
 import { cn } from "@/lib/utils";
+
+const NOTIFICATIONS_KEY = "beatforge.notifications";
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const { t } = useI18n();
@@ -22,6 +25,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [ready, setReady] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [showOnboarding, setShowOnboarding] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [notifications, setNotifications] = useState<RealtimePayload[]>([]);
   const navLabel: Record<string, string> = {
     Generate: t("generator"),
     Library: t("library"),
@@ -37,6 +42,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     }
     setReady(true);
     setUser(getStoredUser());
+    setNotifications(readStoredNotifications());
     const refreshCredits = () => {
       api.getCredits().then((credits) => setBalance(credits.balance)).catch(() => setBalance(null));
     };
@@ -46,8 +52,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     refreshCredits();
     api.getSubscription().then(setSubscription).catch(() => setSubscription(null));
     api.getOnboarding().then((status) => setShowOnboarding(!status.completed)).catch(() => setShowOnboarding(false));
+    const disconnectRealtime = connectRealtime((message) => {
+      if (message.type !== "NOTIFICATION") return;
+      setNotifications((items) => {
+        const nextItems = [message.data, ...items.filter((item) => item.taskId !== message.data.taskId)].slice(0, 12);
+        window.localStorage.setItem(NOTIFICATIONS_KEY, JSON.stringify(nextItems));
+        return nextItems;
+      });
+    });
     window.addEventListener(CREDIT_BALANCE_CHANGED_EVENT, refreshCredits);
-    return () => window.removeEventListener(CREDIT_BALANCE_CHANGED_EVENT, refreshCredits);
+    return () => {
+      disconnectRealtime();
+      window.removeEventListener(CREDIT_BALANCE_CHANGED_EVENT, refreshCredits);
+    };
   }, [router]);
 
   const logout = async () => {
@@ -59,6 +76,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       clearAuthSession();
       router.replace("/");
     }
+  };
+
+  const clearNotifications = () => {
+    setNotifications([]);
+    window.localStorage.removeItem(NOTIFICATIONS_KEY);
   };
 
   const isActive = (href: string) => {
@@ -96,9 +118,42 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <WorkspaceSearch />
           <div className="flex items-center gap-3">
             <LanguageSwitcher />
-            <button aria-label={t("notifications")} className="grid size-9 place-items-center rounded-lg border border-cyber-border bg-cyber-panel text-cyber-muted transition hover:text-cyber-cyan">
-              <Bell size={16} />
-            </button>
+            <div className="relative">
+              <button
+                aria-label={t("notifications")}
+                className="relative grid size-9 place-items-center rounded-lg border border-cyber-border bg-cyber-panel text-cyber-muted transition hover:text-cyber-cyan"
+                onClick={() => setNotificationsOpen((next) => !next)}
+              >
+                <Bell size={16} />
+                {notifications.length > 0 ? <span className="absolute -right-1 -top-1 size-2.5 rounded-full bg-cyber-amber shadow-[0_0_12px_rgba(255,199,87,0.8)]" /> : null}
+              </button>
+              {notificationsOpen ? (
+                <div className="absolute right-0 top-12 z-50 w-80 rounded-card border border-cyber-border bg-cyber-panel p-3 shadow-neon">
+                  <div className="flex items-center justify-between px-2 pb-2">
+                    <p className="text-xs font-semibold uppercase tracking-[0.18em] text-cyber-muted">{t("notifications")}</p>
+                    {notifications.length > 0 ? <button className="text-xs text-cyber-muted hover:text-cyber-cyan" onClick={clearNotifications}>{t("clearNotifications")}</button> : null}
+                  </div>
+                  <div className="max-h-80 space-y-2 overflow-auto">
+                    {notifications.length === 0 ? (
+                      <p className="rounded-lg border border-cyber-border bg-cyber-bg/70 px-3 py-2 text-sm text-cyber-muted">{t("noNotifications")}</p>
+                    ) : notifications.map((item) => {
+                      const href = item.assetId ? `/app/tracks/${item.assetId}` : "/app/library";
+                      return (
+                        <Link
+                          key={`${item.taskId}-${item.status}`}
+                          href={href}
+                          className="block rounded-lg border border-cyber-border bg-cyber-bg/70 px-3 py-2 text-sm transition hover:border-cyber-cyan/40 hover:text-cyber-cyan"
+                          onClick={() => setNotificationsOpen(false)}
+                        >
+                          <span className="block font-semibold">{item.title ?? item.taskId}</span>
+                          <span className="mt-1 block text-xs text-cyber-muted">{item.status} / {item.progressStage}</span>
+                        </Link>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
+            </div>
             <UserAccountMenu user={user} planName={subscription?.planName ?? null} balance={balance} onLogout={() => void logout()} compact />
           </div>
         </div>
@@ -168,4 +223,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       ) : null}
     </div>
   );
+}
+
+function readStoredNotifications() {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(NOTIFICATIONS_KEY);
+    return raw ? JSON.parse(raw) as RealtimePayload[] : [];
+  } catch {
+    return [];
+  }
 }

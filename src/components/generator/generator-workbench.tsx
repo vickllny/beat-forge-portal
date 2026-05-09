@@ -9,6 +9,22 @@ import { useI18n } from "@/lib/i18n";
 import { durations, genres, instruments, moods, scenes, vocals } from "@/lib/mock-data";
 import { cn } from "@/lib/utils";
 import { api, ApiError, notifyCreditBalanceChanged, type AssetDetailResponse, type TaskDetailResponse } from "@/lib/api";
+import { REALTIME_EVENT, type RealtimeMessage } from "@/lib/realtime";
+
+type TaskPayload = {
+  title?: string;
+  scene: string;
+  genre: string;
+  moods: string[];
+  instruments: string[];
+  durationSeconds: number;
+  loopable: boolean;
+  vocalType: string;
+  energy: string;
+  format: string;
+  prompt: string;
+  creditCost: number;
+};
 
 export function GeneratorWorkbench() {
   const { t } = useI18n();
@@ -57,16 +73,17 @@ export function GeneratorWorkbench() {
     Tactile: t("toneTactile"),
   };
 
-  const creditCost = useMemo(() => {
-    const base = duration === 120 ? 6 : duration === 60 ? 3 : 1;
-    return base + (loopable ? 2 : 0);
-  }, [duration, loopable]);
+  const creditCost = useMemo(() => estimateCreditCost(duration, loopable), [duration, loopable]);
 
   const toggleItem = (value: string, list: string[], update: (next: string[]) => void) => {
     update(list.includes(value) ? list.filter((item) => item !== value) : [...list, value]);
   };
 
   const generate = () => {
+    submitTask(buildPayload(), "generate");
+  };
+
+  const submitTask = (payload: TaskPayload, idPrefix: string) => {
     setError("");
     setCreditErrorOpen(false);
     setTask(null);
@@ -74,12 +91,12 @@ export function GeneratorWorkbench() {
     setAssetId(null);
     setPlaybackProgress(0);
     setIsPending(true);
-    const idempotencyKey = `generate-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    api.createTask(buildPayload(), idempotencyKey).then((created) => {
+    const idempotencyKey = `${idPrefix}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    api.createTask(payload, idempotencyKey).then((created) => {
       notifyCreditBalanceChanged();
       void pollTask(created.taskId);
       if (pollTimer.current) window.clearInterval(pollTimer.current);
-      pollTimer.current = window.setInterval(() => void pollTask(created.taskId), 2500);
+      pollTimer.current = window.setInterval(() => void pollTask(created.taskId), 10000);
     }).catch((err) => {
       if (err instanceof ApiError && err.code === "CREDIT_NOT_ENOUGH") {
         setCreditErrorOpen(true);
@@ -89,20 +106,73 @@ export function GeneratorWorkbench() {
     });
   };
 
-  const buildPayload = () => ({
-    title: title.trim() || undefined,
-    scene,
-    genre,
-    moods: selectedMoods,
-    instruments: selectedInstruments,
-    durationSeconds: duration,
-    loopable,
-    vocalType: vocal,
-    energy: energy >= 70 ? "High" : energy >= 40 ? "Medium" : "Low",
-    format: "ogg",
-    prompt: `${scene}, ${genre}, ${selectedMoods.join(" + ")}`,
-    creditCost,
-  });
+  const buildPayload = (overrides: Partial<TaskPayload> = {}): TaskPayload => {
+    const nextDuration = overrides.durationSeconds ?? duration;
+    const nextLoopable = overrides.loopable ?? loopable;
+    const nextMoods = overrides.moods ?? selectedMoods;
+    const nextInstruments = overrides.instruments ?? selectedInstruments;
+    const nextScene = overrides.scene ?? scene;
+    const nextGenre = overrides.genre ?? genre;
+    const nextEnergy = overrides.energy ?? (energy >= 70 ? "High" : energy >= 40 ? "Medium" : "Low");
+    const nextTitle = (overrides.title ?? title.trim()) || undefined;
+    return {
+    title: nextTitle,
+    scene: nextScene,
+    genre: nextGenre,
+    moods: nextMoods,
+    instruments: nextInstruments,
+    durationSeconds: nextDuration,
+    loopable: nextLoopable,
+    vocalType: overrides.vocalType ?? vocal,
+    energy: nextEnergy,
+    format: overrides.format ?? "ogg",
+    prompt: overrides.prompt ?? `${nextScene}, ${nextGenre}, ${nextMoods.join(" + ")}`,
+    creditCost: overrides.creditCost ?? estimateCreditCost(nextDuration, nextLoopable),
+    };
+  };
+
+  const remix = (action: "tense" | "epic" | "drums" | "noVocal" | "cut30" | "loop") => {
+    const actionLabels: Record<typeof action, string> = {
+      tense: "make the arrangement more tense, darker, and more suspenseful",
+      epic: "make the arrangement more epic, cinematic, and climactic",
+      drums: "add stronger drums and more rhythmic impact",
+      noVocal: "remove vocals, choir, and human voice elements",
+      cut30: "create a concise 30 second version that preserves the main motif",
+      loop: "create a seamless loopable version with clean intro and outro boundaries",
+    };
+    const nextMoods = action === "tense"
+      ? unique([...selectedMoods, "Tense"])
+      : action === "epic"
+        ? unique([...selectedMoods, "Epic"])
+        : selectedMoods;
+    const nextInstruments = action === "drums"
+      ? unique([...selectedInstruments, "Drums"])
+      : action === "noVocal"
+        ? selectedInstruments.filter((item) => !["Choir", "Vocals"].includes(item))
+        : selectedInstruments;
+    const nextDuration = action === "cut30" ? 30 : duration;
+    const nextLoopable = action === "loop" || action === "cut30" ? true : loopable;
+    const nextVocal = action === "noVocal" ? "None" : vocal;
+    const remixTitle = `${displayTitle.replace(/\s+Draft$/, "")} ${t("remix")}`;
+    const prompt = `${scene}, ${genre}, ${nextMoods.join(" + ")}. Remix instruction: ${actionLabels[action]}. Keep the core game scene identity and avoid copyrighted melodies.`;
+
+    setTitle(remixTitle);
+    setSelectedMoods(nextMoods);
+    setSelectedInstruments(nextInstruments);
+    setDuration(nextDuration);
+    setLoopable(nextLoopable);
+    setVocal(nextVocal);
+    submitTask(buildPayload({
+      title: remixTitle,
+      moods: nextMoods,
+      instruments: nextInstruments,
+      durationSeconds: nextDuration,
+      loopable: nextLoopable,
+      vocalType: nextVocal,
+      prompt,
+      creditCost: estimateCreditCost(nextDuration, nextLoopable),
+    }), `remix-${action}`);
+  };
 
   const pollTask = async (taskId: string) => {
     try {
@@ -149,7 +219,7 @@ export function GeneratorWorkbench() {
       notifyCreditBalanceChanged();
       void pollTask(retried.taskId);
       if (pollTimer.current) window.clearInterval(pollTimer.current);
-      pollTimer.current = window.setInterval(() => void pollTask(retried.taskId), 2500);
+      pollTimer.current = window.setInterval(() => void pollTask(retried.taskId), 10000);
     }).catch((err) => {
       if (err instanceof ApiError && err.code === "CREDIT_NOT_ENOUGH") {
         setCreditErrorOpen(true);
@@ -189,9 +259,54 @@ export function GeneratorWorkbench() {
   }, []);
 
   useEffect(() => {
+    const onRealtime = (event: Event) => {
+      const message = (event as CustomEvent<RealtimeMessage>).detail;
+      if (message?.type !== "TASK_STATUS" || !message.data.taskId || message.data.taskId !== task?.taskId) {
+        return;
+      }
+      setTask((current) => current ? {
+        ...current,
+        status: message.data.status ?? current.status,
+        progressStage: message.data.progressStage ?? current.progressStage,
+        progressPercent: message.data.progressPercent ?? current.progressPercent,
+        assetId: message.data.assetId || current.assetId,
+        updatedAt: message.data.updatedAt ?? current.updatedAt,
+      } : current);
+      if (message.data.assetId) {
+        setAssetId(message.data.assetId);
+        void loadAsset(message.data.assetId);
+      }
+      if (["SUCCEEDED", "FAILED", "CANCELLED"].includes(message.data.status ?? "")) {
+        setIsPending(false);
+        notifyCreditBalanceChanged();
+        if (pollTimer.current) window.clearInterval(pollTimer.current);
+        pollTimer.current = null;
+      }
+    };
+    window.addEventListener(REALTIME_EVENT, onRealtime);
+    return () => window.removeEventListener(REALTIME_EVENT, onRealtime);
+  }, [task?.taskId]);
+
+  useEffect(() => {
     const requestedScene = searchParams.get("scene");
     if (requestedScene && scenes.some((item) => item.name === requestedScene)) {
       setScene(requestedScene);
+    }
+    const requestedGenre = searchParams.get("genre");
+    if (requestedGenre && genres.includes(requestedGenre)) {
+      setGenre(requestedGenre);
+    }
+    const requestedDuration = Number(searchParams.get("duration"));
+    if (durations.includes(requestedDuration)) {
+      setDuration(requestedDuration);
+    }
+    const requestedLoopable = searchParams.get("loopable");
+    if (requestedLoopable === "true" || requestedLoopable === "false") {
+      setLoopable(requestedLoopable === "true");
+    }
+    const requestedMoods = searchParams.get("moods");
+    if (requestedMoods) {
+      setSelectedMoods(requestedMoods.split(",").filter(Boolean));
     }
   }, [searchParams]);
 
@@ -325,7 +440,7 @@ export function GeneratorWorkbench() {
               {isPlaying ? <Pause size={18} /> : <Play size={18} />}
             </button>
           </div>
-          <Waveform className="mt-6 h-32" active={Boolean(asset?.previewUrl)} progress={playbackProgress} audioUrl={asset?.previewUrl} />
+          <Waveform className="mt-6 h-32" active={Boolean(asset?.previewUrl)} progress={playbackProgress} peaks={asset?.waveformPeaks} />
           {asset?.previewUrl ? (
             <audio
               ref={audioRef}
@@ -374,9 +489,16 @@ export function GeneratorWorkbench() {
         <div className="cyber-panel p-5">
           <h3 className="font-semibold">{t("remixActions")}</h3>
           <div className="mt-4 grid grid-cols-2 gap-2">
-            {[t("moreTense"), t("moreEpic"), t("addDrums"), t("noVocal"), t("cut30"), t("loopVersion")].map((item) => (
-              <button key={item} className="cyber-button-secondary justify-start px-3">
-                <RotateCcw size={15} /> {item}
+            {[
+              { label: t("moreTense"), action: "tense" as const },
+              { label: t("moreEpic"), action: "epic" as const },
+              { label: t("addDrums"), action: "drums" as const },
+              { label: t("noVocal"), action: "noVocal" as const },
+              { label: t("cut30"), action: "cut30" as const },
+              { label: t("loopVersion"), action: "loop" as const },
+            ].map((item) => (
+              <button key={item.action} className="cyber-button-secondary justify-start px-3" onClick={() => remix(item.action)} disabled={isPending}>
+                <RotateCcw size={15} /> {item.label}
               </button>
             ))}
           </div>
@@ -417,4 +539,13 @@ export function GeneratorWorkbench() {
     if (normalized === "RUNNING") return t("statusRunning");
     return status;
   }
+}
+
+function estimateCreditCost(durationSeconds: number, loopable: boolean) {
+  const base = durationSeconds === 120 ? 6 : durationSeconds === 60 ? 3 : 1;
+  return base + (loopable ? 2 : 0);
+}
+
+function unique(items: string[]) {
+  return Array.from(new Set(items));
 }

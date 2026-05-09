@@ -167,7 +167,7 @@ export default function HomePage() {
             <Link className="transition hover:text-cyber-cyan" href="/legal/terms">{t("termsOfService")}</Link>
             <Link className="transition hover:text-cyber-cyan" href="/legal/privacy">{t("privacyPolicy")}</Link>
             <Link className="transition hover:text-cyber-cyan" href="/legal/refund">{t("refundPolicy")}</Link>
-            <a className="transition hover:text-cyber-cyan" href="mailto:support@beatsforge.cc">{t("support")}</a>
+            <a className="transition hover:text-cyber-cyan" href="mailto:support@beatforge.cc">{t("support")}</a>
           </nav>
         </div>
       </footer>

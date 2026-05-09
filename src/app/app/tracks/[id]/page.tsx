@@ -68,6 +68,20 @@ export default function TrackDetailPage() {
     return status;
   };
 
+  const remixHref = (action: string) => {
+    if (!asset) return "/app/generate";
+    const params = new URLSearchParams({
+      scene: asset.scene,
+      genre: asset.genre,
+      duration: String(asset.durationSeconds),
+      loopable: String(asset.loopable),
+      moods: asset.moods.join(","),
+      remix: action,
+      sourceAsset: asset.assetId,
+    });
+    return `/app/generate?${params.toString()}`;
+  };
+
   if (error) {
     return <div className="cyber-panel p-6 text-sm text-cyber-amber">{error}</div>;
   }
@@ -89,7 +103,7 @@ export default function TrackDetailPage() {
             {isPlaying ? <Pause size={19} /> : <Play size={19} />}
           </button>
         </div>
-        <Waveform className="mt-8 h-32" active={Boolean(asset.previewUrl)} progress={playbackProgress} audioUrl={asset.previewUrl} />
+        <Waveform className="mt-8 h-32" active={Boolean(asset.previewUrl)} progress={playbackProgress} peaks={asset.waveformPeaks} />
         {asset.previewUrl ? (
           <audio
             ref={audioRef}
@@ -166,10 +180,15 @@ export default function TrackDetailPage() {
         <div className="cyber-panel p-5">
           <h2 className="font-semibold">{t("remix")}</h2>
           <div className="mt-4 space-y-2">
-            {[t("moreTense"), t("moreEpic"), t("removeVocal"), t("generate30Loop")].map((action) => (
-              <button key={action} className="cyber-button-secondary w-full justify-start">
-                <Sparkles size={15} /> {action}
-              </button>
+            {[
+              { label: t("moreTense"), action: "tense" },
+              { label: t("moreEpic"), action: "epic" },
+              { label: t("removeVocal"), action: "noVocal" },
+              { label: t("generate30Loop"), action: "cut30" },
+            ].map((item) => (
+              <Link key={item.action} href={remixHref(item.action)} className="cyber-button-secondary w-full justify-start">
+                <Sparkles size={15} /> {item.label}
+              </Link>
             ))}
           </div>
         </div>

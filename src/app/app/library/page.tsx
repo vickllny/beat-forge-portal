@@ -4,12 +4,14 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { Download, Filter, Repeat, Search, ShieldCheck } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-import { api, type AssetSummaryResponse } from "@/lib/api";
+import { api, type AssetSummaryResponse, type TaskDetailResponse } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
+import { REALTIME_EVENT, type RealtimeMessage } from "@/lib/realtime";
 
 export default function LibraryPage() {
   const { t } = useI18n();
   const [assets, setAssets] = useState<AssetSummaryResponse[]>([]);
+  const [tasks, setTasks] = useState<TaskDetailResponse[]>([]);
   const [error, setError] = useState("");
   const [isLoading, setIsLoading] = useState(true);
   const [keyword, setKeyword] = useState("");
@@ -19,11 +21,77 @@ export default function LibraryPage() {
   const [sortOrder, setSortOrder] = useState("NEWEST");
 
   useEffect(() => {
-    api.listAssets()
-      .then(setAssets)
+    Promise.all([api.listAssets(), api.listTasks()])
+      .then(([nextAssets, nextTasks]) => {
+        setAssets(nextAssets);
+        setTasks(nextTasks);
+      })
       .catch((err) => setError(err instanceof Error ? err.message : t("failedLoadAsset")))
       .finally(() => setIsLoading(false));
   }, [t]);
+
+  useEffect(() => {
+    let refreshTimer: number | null = null;
+
+    const refresh = () => {
+      Promise.all([api.listAssets(), api.listTasks()])
+        .then(([nextAssets, nextTasks]) => {
+          setAssets(nextAssets);
+          setTasks(nextTasks);
+        })
+        .catch(() => null);
+    };
+
+    const scheduleRefresh = (delay = 0) => {
+      if (refreshTimer !== null) {
+        window.clearTimeout(refreshTimer);
+      }
+      refreshTimer = window.setTimeout(() => {
+        refresh();
+        refreshTimer = null;
+      }, delay);
+    };
+
+    const onRealtime = (event: Event) => {
+      const message = (event as CustomEvent<RealtimeMessage>).detail;
+      if (message?.type === "TASK_STATUS" && message.data.taskId) {
+        setTasks((current) => {
+          const found = current.some((task) => task.taskId === message.data.taskId);
+          const nextTasks = current.map((task) => {
+            if (task.taskId !== message.data.taskId) {
+              return task;
+            }
+            return {
+              ...task,
+              title: message.data.title || task.title,
+              status: message.data.status || task.status,
+              progressStage: message.data.progressStage || task.progressStage,
+              progressPercent: message.data.progressPercent ?? task.progressPercent,
+              assetId: message.data.assetId || task.assetId,
+              updatedAt: message.data.updatedAt || task.updatedAt,
+            };
+          });
+          if (found) {
+            return nextTasks;
+          }
+          return current;
+        });
+        const isTerminal = ["SUCCEEDED", "FAILED", "CANCELLED"].includes((message.data.status || "").toUpperCase());
+        scheduleRefresh(isTerminal ? 1200 : 0);
+        return;
+      }
+      if (message?.type === "NOTIFICATION") {
+        scheduleRefresh(800);
+      }
+    };
+    window.addEventListener(REALTIME_EVENT, onRealtime);
+    return () => {
+      window.removeEventListener(REALTIME_EVENT, onRealtime);
+      if (refreshTimer !== null) {
+        window.clearTimeout(refreshTimer);
+      }
+    };
+  }, []);
 
   const statusLabel = (status: string) => {
     const normalized = status.toUpperCase();
@@ -36,11 +104,39 @@ export default function LibraryPage() {
     return status;
   };
 
-  const sceneOptions = useMemo(() => Array.from(new Set(assets.map((asset) => asset.scene))).sort(), [assets]);
-  const genreOptions = useMemo(() => Array.from(new Set(assets.map((asset) => asset.genre))).sort(), [assets]);
+  const cards = useMemo(() => {
+    const assetTaskIds = new Set(assets.map((asset) => asset.taskId));
+    const taskCards = tasks
+      .filter((task) => !task.assetId)
+      .filter((task) => !assetTaskIds.has(task.taskId))
+      .map((task) => {
+        const input = task.input ?? {};
+        return {
+          assetId: "",
+          taskId: task.taskId,
+          title: task.title,
+          scene: String(input.scene ?? ""),
+          genre: String(input.genre ?? ""),
+          moods: Array.isArray(input.moods) ? input.moods.map(String) : [],
+          durationSeconds: Number(input.durationSeconds ?? 0),
+          loopable: Boolean(input.loopable),
+          licenseType: "PENDING",
+          status: task.status,
+          previewUrl: "",
+          waveformPeaks: [],
+          formats: [],
+          createdAt: task.createdAt,
+          isTaskOnly: true,
+        };
+      });
+    return [...taskCards, ...assets.map((asset) => ({ ...asset, isTaskOnly: false }))];
+  }, [assets, tasks]);
+
+  const sceneOptions = useMemo(() => Array.from(new Set(cards.map((asset) => asset.scene).filter(Boolean))).sort(), [cards]);
+  const genreOptions = useMemo(() => Array.from(new Set(cards.map((asset) => asset.genre).filter(Boolean))).sort(), [cards]);
   const filteredAssets = useMemo(() => {
     const normalizedKeyword = keyword.trim().toLowerCase();
-    return assets
+    return cards
       .filter((asset) => sceneFilter === "ALL" || asset.scene === sceneFilter)
       .filter((asset) => genreFilter === "ALL" || asset.genre === genreFilter)
       .filter((asset) => loopFilter === "ALL" || (loopFilter === "LOOP" ? asset.loopable : !asset.loopable))
@@ -50,7 +146,7 @@ export default function LibraryPage() {
         const right = new Date(b.createdAt).getTime();
         return sortOrder === "OLDEST" ? left - right : right - left;
       });
-  }, [assets, genreFilter, keyword, loopFilter, sceneFilter, sortOrder]);
+  }, [cards, genreFilter, keyword, loopFilter, sceneFilter, sortOrder]);
 
   return (
     <div>
@@ -93,8 +189,9 @@ export default function LibraryPage() {
       {isLoading ? <p className="mt-6 text-sm text-cyber-muted">{t("loadingAssets")}</p> : null}
 
       <div className="mt-6 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-        {filteredAssets.map((asset) => (
-          <Link key={asset.assetId} href={`/app/tracks/${asset.assetId}`} className="cyber-panel group block overflow-hidden p-5 transition duration-200 hover:-translate-y-1 hover:border-cyber-cyan/40">
+        {filteredAssets.map((asset) => {
+          const content = (
+            <>
             <div className="flex items-center justify-between">
               <span className="grid size-11 place-items-center rounded-lg border border-cyber-cyan/20 bg-cyber-cyan/10 text-cyber-cyan">
                 <Download size={20} />
@@ -111,11 +208,21 @@ export default function LibraryPage() {
               <span className="inline-flex items-center gap-1"><Repeat size={13} /> {asset.loopable ? t("loop") : t("oneShot")}</span>
               <span className="inline-flex items-center gap-1"><ShieldCheck size={13} /> {asset.licenseType}</span>
             </div>
-            <button className="mt-5 cyber-button-secondary w-full">
+            <button className="mt-5 cyber-button-secondary w-full" disabled={asset.isTaskOnly}>
               <Download size={15} /> {t("export")}
             </button>
-          </Link>
-        ))}
+            </>
+          );
+          return asset.isTaskOnly ? (
+            <div key={asset.taskId} className="cyber-panel group block overflow-hidden p-5 opacity-80">
+              {content}
+            </div>
+          ) : (
+            <Link key={asset.assetId} href={`/app/tracks/${asset.assetId}`} className="cyber-panel group block overflow-hidden p-5 transition duration-200 hover:-translate-y-1 hover:border-cyber-cyan/40">
+              {content}
+            </Link>
+          );
+        })}
       </div>
       {!isLoading && filteredAssets.length === 0 && !error ? (
         <div className="mt-6 cyber-panel p-6 text-sm text-cyber-muted">{assets.length === 0 ? t("noAssets") : t("noFilteredAssets")}</div>

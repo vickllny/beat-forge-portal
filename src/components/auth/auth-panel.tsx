@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { LanguageSwitcher } from "@/components/i18n/language-switcher";
 import { useI18n } from "@/lib/i18n";
 import { api, hasAuthSession, saveAuthSession } from "@/lib/api";
+import { CaptchaBox, type CaptchaState } from "@/components/auth/captcha-box";
 
 export function AuthPanel({ mode }: { mode: "login" | "register" }) {
   const { t } = useI18n();
@@ -19,11 +20,27 @@ export function AuthPanel({ mode }: { mode: "login" | "register" }) {
   const [code, setCode] = useState("");
   const [devCode, setDevCode] = useState("");
   const [loginMode, setLoginMode] = useState<"password" | "code">("password");
+  const [resetRequested, setResetRequested] = useState(false);
+  const [captcha, setCaptcha] = useState<CaptchaState>({ token: "", answer: "" });
+  const [codeCooldown, setCodeCooldown] = useState(0);
+  const [resetCooldown, setResetCooldown] = useState(0);
 
   useEffect(() => {
     if (hasAuthSession()) router.replace("/app/generate");
   }, [router]);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (codeCooldown <= 0) return;
+    const timer = window.setTimeout(() => setCodeCooldown((value) => Math.max(0, value - 1)), 1000);
+    return () => window.clearTimeout(timer);
+  }, [codeCooldown]);
+
+  useEffect(() => {
+    if (resetCooldown <= 0) return;
+    const timer = window.setTimeout(() => setResetCooldown((value) => Math.max(0, value - 1)), 1000);
+    return () => window.clearTimeout(timer);
+  }, [resetCooldown]);
 
   const submit = async () => {
     setError("");
@@ -44,10 +61,25 @@ export function AuthPanel({ mode }: { mode: "login" | "register" }) {
   const sendLoginCode = async () => {
     setError("");
     try {
-      const result = await api.sendEmailCode(email, "EMAIL_CODE_LOGIN");
+      const result = await api.sendEmailCode(email, "EMAIL_CODE_LOGIN", captcha.token, captcha.answer);
       setDevCode(result.devCode ?? "");
+      setCodeCooldown(60);
+      setCaptcha({ token: "", answer: "" });
     } catch (err) {
       setError(err instanceof Error ? err.message : t("oauthRedirectFailed"));
+    }
+  };
+
+  const requestPasswordReset = async () => {
+    setError("");
+    setResetRequested(false);
+    try {
+      await api.requestPasswordReset(email, captcha.token, captcha.answer);
+      setResetRequested(true);
+      setResetCooldown(60);
+      setCaptcha({ token: "", answer: "" });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("passwordResetFailed"));
     }
   };
 
@@ -111,16 +143,31 @@ export function AuthPanel({ mode }: { mode: "login" | "register" }) {
             {t("emailCode")}
             <div className="mt-2 flex gap-2">
               <input className="cyber-input" value={code} onChange={(event) => setCode(event.target.value)} autoComplete="one-time-code" />
-              <button className="cyber-button-secondary whitespace-nowrap" onClick={() => void sendLoginCode()}>{t("sendCode")}</button>
+              <button className="cyber-button-secondary whitespace-nowrap" onClick={() => void sendLoginCode()} disabled={codeCooldown > 0}>
+                {codeCooldown > 0 ? `${t("resendIn")} ${codeCooldown}s` : t("sendCode")}
+              </button>
             </div>
             {devCode ? <span className="mt-2 block text-xs text-cyber-amber">{t("devCodeHint")}: {devCode}</span> : null}
           </label>
         ) : (
           <label className="mt-4 block text-sm font-semibold">
-            {t("password")}
+            <span className="flex items-center justify-between gap-3">
+              <span>{t("password")}</span>
+              {mode === "login" ? (
+                <button className="text-xs font-semibold text-cyber-cyan hover:text-white disabled:text-cyber-muted" type="button" onClick={() => void requestPasswordReset()} disabled={resetCooldown > 0}>
+                  {resetCooldown > 0 ? `${t("resendIn")} ${resetCooldown}s` : t("forgotPassword")}
+                </button>
+              ) : null}
+            </span>
             <input className="cyber-input mt-2" type="password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="••••••••" autoComplete={mode === "login" ? "current-password" : "new-password"} />
           </label>
         )}
+        {mode === "login" ? (
+          <div className="mt-4">
+            <CaptchaBox value={captcha} onChange={setCaptcha} />
+          </div>
+        ) : null}
+        {resetRequested ? <p className="mt-4 rounded-lg border border-cyber-cyan/30 bg-cyber-cyan/10 px-3 py-2 text-sm text-cyber-cyan">{t("passwordResetRequested")}</p> : null}
         {error ? <p className="mt-4 rounded-lg border border-cyber-amber/30 bg-cyber-amber/10 px-3 py-2 text-sm text-cyber-amber">{error}</p> : null}
         <button className="mt-6 cyber-button w-full" onClick={submit} disabled={isSubmitting}>
           <ShieldCheck size={16} /> {isSubmitting ? t("connecting") : mode === "login" ? t("signIn") : t("createAccount")}
